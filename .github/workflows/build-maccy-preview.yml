@@ -1,0 +1,68 @@
+name: Package Maccy for macOS
+on:
+  push:
+    branches: ['build/macos-preview-e294c28']
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Build a universal Release app with local signing
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun swift --version
+          xcodebuild -quiet -project Maccy.xcodeproj -scheme Maccy -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            PROVISIONING_PROFILE_SPECIFIER= build
+
+      - name: Verify app, launch and package
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Release/Maccy.app"
+          bin="$app/Contents/MacOS/Maccy"
+          test -x "$bin"
+          lipo -archs "$bin"
+          lipo -verify_arch arm64 x86_64 "$bin"
+          codesign --verify --strict --deep --verbose=2 "$app"
+          codesign --display --entitlements - "$app"
+          plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist"
+          "$bin" > "$RUNNER_TEMP/launch.log" 2>&1 &
+          pid=$!
+          sleep 6
+          if ! kill -0 "$pid" 2>/dev/null; then
+            cat "$RUNNER_TEMP/launch.log"
+            exit 1
+          fi
+          kill "$pid"
+          wait "$pid" || true
+          mkdir -p "$RUNNER_TEMP/disk" dist
+          ditto "$app" "$RUNNER_TEMP/disk/Maccy.app"
+          cp LICENSE "$RUNNER_TEMP/disk/LICENSE.txt"
+          ln -s /Applications "$RUNNER_TEMP/disk/Applications"
+          name="dist/Maccy-2.8.0-preview-universal"
+          if hdiutil create -volname "Maccy" -srcfolder "$RUNNER_TEMP/disk" -format UDZO "$name.dmg"; then
+            hdiutil verify "$name.dmg"
+          else
+            ditto -c -k --keepParent --sequesterRsrc "$app" "$name.zip"
+          fi
+          shasum -a 256 dist/*
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Maccy-macOS-universal
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
