@@ -36,7 +36,7 @@ extension SharedStateTests {
       let title = "foo"
       let itemDecorator = historyItemDecorator(title)
       #expect(itemDecorator.title == title)
-      #expect(itemDecorator.previewImage == nil)
+      #expect(!itemDecorator.hasImage)
       #expect(itemDecorator.thumbnailImage == nil)
     }
 
@@ -48,7 +48,7 @@ extension SharedStateTests {
       )
       let itemDecorator = historyItemDecorator(rtf, .rtf)
       #expect(itemDecorator.title == "foo")
-      #expect(itemDecorator.previewImage == nil)
+      #expect(!itemDecorator.hasImage)
       #expect(itemDecorator.thumbnailImage == nil)
     }
 
@@ -57,27 +57,57 @@ extension SharedStateTests {
       let html = "<a href='#'>foo</a>".data(using: .utf8)
       let itemDecorator = historyItemDecorator(html, .html)
       #expect(itemDecorator.title == "foo")
-      #expect(itemDecorator.previewImage == nil)
+      #expect(!itemDecorator.hasImage)
       #expect(itemDecorator.thumbnailImage == nil)
     }
 
     @Test("Image")
-    func image() throws {
+    func image() async throws {
       let image = try #require(NSImage(named: "StatusBarMenuImage"))
       let itemDecorator = historyItemDecorator(image)
-      itemDecorator.sizeImages()
       #expect(itemDecorator.title == "")
-      #expect(try #require(itemDecorator.previewImage).size == image.size)
+      itemDecorator.ensureThumbnailImage()
+      await itemDecorator.thumbnailImageGenerationTask?.value
+      let preview = await itemDecorator.asyncGetPreviewImage()
+      #expect(try #require(preview).size == image.size)
       #expect(try #require(itemDecorator.thumbnailImage).size == image.size)
     }
 
-    // We also need to add test for image with width bigger than max width.
     @Test("Image with height bigger than max height")
-    func imageWithHeightBiggerThanMaxHeight() throws {
+    func imageWithHeightBiggerThanMaxHeight() async throws {
       let image = try #require(NSImage(named: "NSApplicationIcon"))
       let itemDecorator = historyItemDecorator(image)
-      itemDecorator.sizeImages()
+      itemDecorator.ensureThumbnailImage()
+      await itemDecorator.thumbnailImageGenerationTask?.value
       #expect(try #require(itemDecorator.thumbnailImage).size == NSSize(width: 40, height: 40))
+    }
+
+    @Test("Wide images use bounded bitmaps and keep their original dimensions and data")
+    func wideImage() async throws {
+      let image = NSImage(size: NSSize(width: 4096, height: 256), flipped: false) { rect in
+        NSColor.white.setFill()
+        rect.fill()
+        return true
+      }
+      let original = try #require(image.tiffRepresentation)
+      let bitmap = try #require(NSBitmapImageRep(data: original))
+      let item = historyItemDecorator(original, .tiff)
+
+      item.ensureThumbnailImage()
+      let pending = item.thumbnailImageGenerationTask
+      item.cleanupImages()
+      await pending?.value
+      #expect(item.thumbnailImage == nil)
+      item.ensureThumbnailImage()
+      await item.thumbnailImageGenerationTask?.value
+
+      let thumbnail = try #require(item.thumbnailImage)
+      #expect(thumbnail.size.width == 340)
+      #expect(try #require(thumbnail.representations.first).pixelsWide <= 680)
+      let preview = await item.asyncGetPreviewImage()
+      #expect(try #require(preview?.representations.first).pixelsWide <= 2048)
+      #expect(item.imagePixelSize == NSSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh))
+      #expect(item.item.imageData == original)
     }
 
     @Test("File", arguments: ["/tmp/foo.bar", "/tmp/产品培训/产品培训.txt"])
@@ -85,7 +115,7 @@ extension SharedStateTests {
       let url = URL(fileURLWithPath: path)
       let itemDecorator = historyItemDecorator(url)
       #expect(itemDecorator.title == "file://\(path)")
-      #expect(itemDecorator.previewImage == nil)
+      #expect(!itemDecorator.hasImage)
       #expect(itemDecorator.thumbnailImage == nil)
     }
 
@@ -93,8 +123,30 @@ extension SharedStateTests {
     func itemWithoutData() {
       let itemDecorator = historyItemDecorator(nil)
       #expect(itemDecorator.title == "")
-      #expect(itemDecorator.previewImage == nil)
+      #expect(!itemDecorator.hasImage)
       #expect(itemDecorator.thumbnailImage == nil)
+    }
+
+    @Test("An invalid UTF-8 suffix never turns an alias or preview into editable content")
+    func invalidTextSuffix() {
+      var data = Data(String(repeating: "a\n", count: SizedString.previewMaxBytes).utf8)
+      data.append(0xFF)
+      let decorator = historyItemDecorator(data, .string)
+      decorator.item.title = "alias"
+      #expect(decorator.previewText.isTruncated)
+      #expect(decorator.editorText == nil)
+    }
+
+    @Test("An invalid image representation falls back to the accompanying text")
+    func invalidImageWithText() async {
+      let decorator = historyItemDecorator("fallback")
+      decorator.item.contents.append(
+        HistoryItemContent(type: NSPasteboard.PasteboardType.png.rawValue, value: Data([1, 2, 3]))
+      )
+      let preview = await decorator.asyncGetPreviewImage()
+      #expect(preview == nil)
+      #expect(!decorator.hasImage)
+      #expect(decorator.editorText?.string == "fallback")
     }
 
     @Test("Unpinned by default")

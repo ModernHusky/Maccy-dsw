@@ -69,6 +69,20 @@ extension SharedStateTests {
       #expect(historyItem(html, .html).title == "foo")
     }
 
+    @Test("Oversized rich text is preserved without importing markup for a preview")
+    func largeRichText() {
+      let html = Data(("<p>hello</p>" + String(repeating: " ", count: HistoryItem.richTextPreviewMaxBytes)).utf8)
+      let item = historyItem(html, .html)
+      #expect(item.title == "HTML")
+      #expect(item.previewText.isTruncated)
+      #expect(item.htmlData == html)
+
+      item.contents.append(HistoryItemContent(type: NSPasteboard.PasteboardType.string.rawValue,
+                                               value: Data("hello".utf8)))
+      #expect(item.previewText.string == "hello")
+      #expect(!item.previewText.isTruncated)
+    }
+
     @Test("Image has an empty title")
     func image() throws {
       let image = try #require(NSImage(named: "NSBluetoothTemplate"))

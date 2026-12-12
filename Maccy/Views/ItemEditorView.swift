@@ -29,18 +29,15 @@ struct ItemEditorView: View {
   init(for item: HistoryItemDecorator) {
     self.item = item
     self._editableTitle = State(initialValue: item.item.title)
-    self._editableContent = State(initialValue: LargeTextView.EditorState(text: item.previewText.string))
+    let content = item.editorText
+    self._editableContent = State(initialValue: LargeTextView.EditorState(text: content?.string ?? ""))
     self._selectedPin = State(initialValue: item.item.pin)
 
-    self._isContentTooLarge = State(initialValue: item.previewText.isTruncated)
+    self._isContentTooLarge = State(initialValue: content?.isTruncated == true)
 
     // Content can only be edited safely as plain text.
-    self._isTextContent = State(
-      initialValue: item.hasPlainText && !item.hasImage && !item.hasFileURLs
-    )
-    self._isRichText = State(
-      initialValue: item.hasRichText && !item.hasImage && !item.hasFileURLs
-    )
+    self._isTextContent = State(initialValue: content != nil && item.hasPlainText)
+    self._isRichText = State(initialValue: content != nil && item.hasRichText)
   }
 
   var body: some View {
@@ -198,7 +195,7 @@ struct ItemEditorView: View {
       appState.history.updatePin(item.item, to: selectedPin)
     }
 
-    guard isTextContent || isRichText else { return }
+    guard !isContentTooLarge, isTextContent || isRichText else { return }
     guard editableContent.hasChanges,
           let data = editableContent.text.data(using: .utf8) else { return }
 

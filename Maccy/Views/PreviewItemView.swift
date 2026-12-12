@@ -52,6 +52,7 @@ struct PreviewItemView: View {
             }
           }
         }
+        .id(item.id)
       } else {
         if item.previewText.byteCount >= Self.largeTextThreshold {
           LargeTextView(text: item.previewText.string)
@@ -63,6 +64,19 @@ struct PreviewItemView: View {
               .frame(maxWidth: .infinity, alignment: .leading)
           }
           .frame(maxWidth: .infinity)
+        }
+
+        if item.previewText.isTruncated {
+          Text(NSLocalizedString(
+            "PreviewTruncated",
+            tableName: "PreviewItemView",
+            value: "Preview shortened. The full item will be pasted.",
+            comment: ""
+          ))
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .padding(.vertical, 4)
+          .accessibilityIdentifier("preview-truncated")
         }
       }
 
@@ -82,14 +96,14 @@ struct PreviewItemView: View {
         }
       }
 
-      if item.hasImage, let image = item.item.image {
+      if let pixels = item.imagePixelSize {
         HStack(spacing: 3) {
           Text("Dimensions", tableName: "PreviewItemView")
-          Text("\(Int(image.pixelSize.width))×\(Int(image.pixelSize.height))")
+          Text("\(Int(pixels.width))×\(Int(pixels.height))")
         }
       }
 
-      if item.hasImage, let size = item.imageSize {
+      if let size = item.imageSize {
         HStack(spacing: 3) {
           Text("Size", tableName: "PreviewItemView")
           Text(size)

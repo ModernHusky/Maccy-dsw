@@ -11,3 +11,4 @@
 "ClosePreview" = "Press {previewKey} to hide preview.";
 "CopyExtractedText" = "Copy extracted text.";
 "EditItem" = "Edit item";
+"PreviewTruncated" = "Preview shortened. The full item will be pasted.";

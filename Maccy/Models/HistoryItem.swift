@@ -73,6 +73,8 @@ class HistoryItem {
     NSPasteboard.PasteboardType.notesRichText.rawValue
   ]
   private static let imageTypes: [NSPasteboard.PasteboardType] = StorageType.images.types
+  // Rich text importers need a complete document and can block the main thread.
+  static let richTextPreviewMaxBytes = 256 * 1024
 
   var application: String?
   var firstCopiedAt: Date = Date.now
@@ -104,14 +106,9 @@ class HistoryItem {
 
   @MainActor
   func generateTitle() -> String {
-    let pasteboardImageData = contentData(Self.imageTypes)
-    let universalClipboardImageURL = universalClipboardImage ? fileURLs.first : nil
-    guard pasteboardImageData == nil && universalClipboardImageURL == nil else {
+    if let source = imageSource {
       Task {
-        if let recognizedText = await Self.recognizeText(
-          imageData: pasteboardImageData,
-          fileURL: universalClipboardImageURL
-        ) {
+        if let recognizedText = await Self.recognizeText(source) {
           self.title = recognizedText
         }
       }
@@ -119,7 +116,7 @@ class HistoryItem {
     }
 
     // 1k characters is trade-off for performance
-    var title = previewableText
+    var title = previewText.string
       .shortened(to: 1_000)
       .removingScalarsUnsafeForTitleLayout()
 
@@ -140,48 +137,75 @@ class HistoryItem {
     return title
   }
 
-  var previewableText: String {
-    if !fileURLs.isEmpty {
-      fileURLs
-        .compactMap { $0.absoluteString.removingPercentEncoding }
-        .joined(separator: "\n")
-    } else if let text = text, !text.isEmpty {
-      text
-    } else if let rtf = rtf, !rtf.string.isEmpty {
-      rtf.string
-    } else if let html = html, !html.string.isEmpty {
-      html.string
-    } else {
-      title
+  var previewText: SizedString {
+    var paths = ""
+    for url in fileURLValues {
+      guard let path = url.absoluteString.removingPercentEncoding else { continue }
+      if !paths.isEmpty { paths.append("\n") }
+      paths.append(path)
+      if paths.utf8.count > SizedString.previewMaxBytes { break }
+    }
+    if !paths.isEmpty { return SizedString(paths) }
+    return textContent(forEditing: false) ?? SizedString(title)
+  }
+
+  // Editing must use actual content, never a preview prefix or an alias.
+  func textContent(forEditing: Bool) -> SizedString? {
+    let maxBytes = forEditing ? Int.max : SizedString.previewMaxBytes
+    if let data = textData, !data.isEmpty, let text = SizedString(utf8: data, maxBytes: maxBytes) {
+      return text
+    }
+
+    // Never feed a partial RTF/HTML document to AppKit. Prefer a smaller
+    // representation when available and defer oversized imports until editing.
+    let importLimit = forEditing ? Int.max : Self.richTextPreviewMaxBytes
+    var skippedFormat: String?
+    if let data = rtfData {
+      if data.count > importLimit {
+        skippedFormat = "RTF"
+      } else if let text = NSAttributedString(rtf: data, documentAttributes: nil)?.string, !text.isEmpty {
+        return SizedString(text, maxBytes: maxBytes)
+      }
+    }
+    if let data = htmlData {
+      if data.count > importLimit {
+        skippedFormat = skippedFormat ?? "HTML"
+      } else if let text = NSAttributedString(html: data, documentAttributes: nil)?.string, !text.isEmpty {
+        return SizedString(text, maxBytes: maxBytes)
+      }
+    }
+    if let skippedFormat {
+      return SizedString(title.isEmpty ? skippedFormat : title, truncated: true)
+    }
+    return nil
+  }
+
+  private var fileURLValues: some Collection<URL> {
+    let items = universalClipboardText ? [] : contents
+    return items.lazy.compactMap { content -> URL? in
+      guard content.type == NSPasteboard.PasteboardType.fileURL.rawValue, let data = content.value else { return nil }
+      return URL(dataRepresentation: data, relativeTo: nil, isAbsolute: true)
     }
   }
 
-  var fileURLs: [URL] {
-    guard !universalClipboardText else {
-      return []
-    }
-
-    return allContentData([.fileURL])
-      .compactMap { URL(dataRepresentation: $0, relativeTo: nil, isAbsolute: true) }
-  }
-
+  var fileURLs: [URL] { Array(fileURLValues) }
+  var hasFileURLs: Bool { !fileURLValues.isEmpty }
   var htmlData: Data? { contentData([.html]) }
-  var html: NSAttributedString? {
-    guard let data = htmlData else {
-      return nil
-    }
+  var rtfData: Data? { contentData([.rtf]) }
+  var textData: Data? { contentData([.string]) }
 
-    return NSAttributedString(html: data, documentAttributes: nil)
+  var imageSource: ClipboardImageSource? {
+    if let data = contentData(Self.imageTypes), !data.isEmpty { return .data(data) }
+    if universalClipboard, let url = fileURLValues.first, url.pathExtension == "jpeg" { return .file(url) }
+    return nil
   }
 
   var imageData: Data? {
-    var data: Data?
-    data = contentData(Self.imageTypes)
-    if data == nil, universalClipboardImage, let url = fileURLs.first {
-      data = try? Data(contentsOf: url)
+    switch imageSource {
+    case .data(let data): return data
+    case .file(let url): return try? Data(contentsOf: url)
+    case nil: return nil
     }
-
-    return data
   }
 
   var image: NSImage? {
@@ -196,22 +220,13 @@ class HistoryItem {
     return cachedDecodedImage
   }
 
-  var rtfData: Data? { contentData([.rtf]) }
-  var rtf: NSAttributedString? {
-    guard let data = rtfData else {
-      return nil
-    }
-
-    return NSAttributedString(rtf: data, documentAttributes: nil)
-  }
-
   func clearDecodedImageCache() {
     cachedDecodedImage?.recache()
     cachedDecodedImage = nil
   }
 
   var text: String? {
-    guard let data = contentData([.string]) else {
+    guard let data = textData else {
       return nil
     }
 
@@ -230,7 +245,6 @@ class HistoryItem {
   var fromMaccy: Bool { contentData([.fromMaccy]) != nil }
   var universalClipboard: Bool { contentData([.universalClipboard]) != nil }
 
-  private var universalClipboardImage: Bool { universalClipboard && fileURLs.first?.pathExtension == "jpeg" }
   private var universalClipboardText: Bool {
     universalClipboard && contentData([.html, .tiff, .png, .jpeg, .rtf, .string, .heic]) != nil
   }
@@ -243,12 +257,6 @@ class HistoryItem {
     return content?.value
   }
 
-  private func allContentData(_ types: [NSPasteboard.PasteboardType]) -> [Data] {
-    return contents
-      .filter { types.contains(NSPasteboard.PasteboardType($0.type)) }
-      .compactMap { $0.value }
-  }
-
   nonisolated private static let textRecognitionQueue = DispatchQueue(
     label: "org.p0deje.Maccy.textRecognition",
     qos: .utility
@@ -256,20 +264,20 @@ class HistoryItem {
 
   /// Runs OCR on a dedicated queue so the blocking Vision call never occupies
   /// a thread of Swift's cooperative pool or the main thread.
-  nonisolated private static func recognizeText(imageData: Data?, fileURL: URL?) async -> String? {
+  nonisolated private static func recognizeText(_ source: ClipboardImageSource) async -> String? {
     await withCheckedContinuation { continuation in
       textRecognitionQueue.async {
-        continuation.resume(returning: performTextRecognition(imageData: imageData, fileURL: fileURL))
+        continuation.resume(returning: performTextRecognition(source))
       }
     }
   }
 
-  nonisolated private static func performTextRecognition(imageData: Data?, fileURL: URL?) -> String? {
-    guard let data = imageData ?? fileURL.flatMap({ try? Data(contentsOf: $0) }) else {
-      return nil
+  nonisolated private static func performTextRecognition(_ source: ClipboardImageSource) -> String? {
+    let requestHandler: VNImageRequestHandler
+    switch source {
+    case .data(let data): requestHandler = VNImageRequestHandler(data: data)
+    case .file(let url): requestHandler = VNImageRequestHandler(url: url)
     }
-
-    let requestHandler = VNImageRequestHandler(data: data)
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.automaticallyDetectsLanguage = true

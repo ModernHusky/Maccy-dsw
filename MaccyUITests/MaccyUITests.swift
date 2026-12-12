@@ -143,6 +143,25 @@ class MaccyUITests: XCTestCase {
     assertPasteboardStringEquals(copy2)
   }
 
+  func testLargePreviewCanSwitchItemsAndCopyFullText() {
+    let text = copy3 + "\n" + String(repeating: "INFO 请求完成 📋\n", count: 100_000) + "end"
+    copyToClipboard(text)
+    copyToClipboard("short item")
+    popUpWithMouse()
+
+    let largeItem = items.query.matching(NSPredicate(format: "label BEGINSWITH %@", copy3)).firstMatch
+    assertExists(largeItem)
+    hover(largeItem)
+    let notice = app.staticTexts["preview-truncated"].firstMatch
+    XCTAssertTrue(notice.waitForExistence(timeout: 5))
+    hover(items["short item"])
+    assertNotExists(notice)
+    hover(largeItem)
+    assertExists(notice)
+    app.typeKey(.enter, modifierFlags: [])
+    assertPasteboardStringEquals(text)
+  }
+
   func testCopyWithCommandShortcut() {
     popUpWithMouse()
     app.typeKey("2", modifierFlags: [.command])

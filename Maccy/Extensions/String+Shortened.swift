@@ -8,31 +8,34 @@ extension String {
   }
 }
 
-extension String.UTF8View {
-  nonisolated func shortened(maxParagraphBytes: Int) -> SubSequence {
+// Scan the original pasteboard bytes or a string's UTF-8 view, whichever is available.
+extension BidirectionalCollection where Element == UInt8 {
+  nonisolated func shortened(maxParagraphBytes: Int, maxBytes: Int = .max) -> SubSequence {
     let limit = Swift.max(0, maxParagraphBytes)
+    let end = maxBytes == .max ? endIndex :
+      index(startIndex, offsetBy: Swift.max(0, maxBytes), limitedBy: endIndex) ?? endIndex
     var cursor = startIndex
     var paragraphBytes = 0
 
-    while cursor != endIndex {
+    while cursor < end {
       if let lineBreakEnd = indexAfterLineBreak(at: cursor) {
+        guard lineBreakEnd <= end else { break }
         cursor = lineBreakEnd
         paragraphBytes = 0
       } else {
-        if paragraphBytes == limit {
-          var end = cursor
-          // Avoid splitting a Unicode scalar by stepping back over continuation bytes.
-          while self[end] & 0xC0 == 0x80 {
-            end = index(before: end)
-          }
-          return self[startIndex..<end]
-        }
+        guard paragraphBytes < limit else { break }
         paragraphBytes += 1
         formIndex(after: &cursor)
       }
     }
 
-    return self[startIndex..<endIndex]
+    // Either limit may land in the middle of a Unicode scalar.
+    if cursor != endIndex {
+      while cursor != startIndex && self[cursor] & 0xC0 == 0x80 {
+        formIndex(before: &cursor)
+      }
+    }
+    return self[startIndex..<cursor]
   }
 
   private nonisolated func indexAfterLineBreak(at start: Index) -> Index? {

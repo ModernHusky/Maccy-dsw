@@ -6,8 +6,6 @@ import Sauce
 
 @Observable
 class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
-  private static let previewMaxParagraphSize = 10_000
-
   static func == (lhs: HistoryItemDecorator, rhs: HistoryItemDecorator) -> Bool {
     return lhs.id == rhs.id
   }
@@ -41,22 +39,21 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
     return url.deletingPathExtension().lastPathComponent
   }
 
-  var hasImage: Bool { item.image != nil }
-  var hasFileURLs: Bool { !item.fileURLs.isEmpty }
-  var hasPlainText: Bool { item.text != nil }
-  var hasRichText: Bool { item.rtf != nil || item.html != nil }
+  private var imageDecodingFailed = false
+  var hasImage: Bool { !imageDecodingFailed && item.imageSource != nil }
+  var hasPlainText: Bool { item.textData != nil }
+  var hasRichText: Bool { item.rtfData != nil || item.htmlData != nil }
 
-  var previewImageGenerationTask: Task<(), Error>?
-  var thumbnailImageGenerationTask: Task<(), Error>?
-  var previewImage: NSImage?
+  @ObservationIgnored private(set) var thumbnailImageGenerationTask: Task<Void, Never>?
+  private(set) var imagePixelSize: NSSize?
+  private(set) var imageSize: String?
   private(set) var previewText = SizedString("")
-  var thumbnailImage: NSImage?
-  var applicationImage: ApplicationImage
-
-  @ObservationIgnored
-  private(set) lazy var imageSize: String? = item.imageData.map {
-    ByteCountFormatter.string(fromByteCount: Int64($0.count), countStyle: .file)
+  var editorText: SizedString? {
+    guard !hasImage, !item.hasFileURLs else { return nil }
+    return item.textContent(forEditing: true)
   }
+  private(set) var thumbnailImage: NSImage?
+  var applicationImage: ApplicationImage
 
   // 10k characters seems to be more than enough on large displays
   var text: String { previewText.string.shortened(to: 10_000) }
@@ -83,8 +80,7 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
   // Describe the complete item independently of its potentially truncated visual content.
   var accessibilityLabel: String {
     var parts: [String] = []
-    if hasImage, let image = item.image {
-      let size = image.pixelSize
+    if let size = imagePixelSize {
       parts.append(
         String(
           format: NSLocalizedString("history_item_image_accessibility_label_no_app", comment: ""),
@@ -92,6 +88,8 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
           Int(size.height)
         )
       )
+    } else if hasImage {
+      parts.append(NSLocalizedString("history_item_image_accessibility_generic", comment: ""))
     } else {
       parts.append(title)
     }
@@ -126,77 +124,51 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
 
   @MainActor
   func ensureThumbnailImage() {
-    guard item.image != nil else {
-      return
-    }
-    guard thumbnailImage == nil else {
-      return
-    }
-    guard thumbnailImageGenerationTask == nil else {
-      return
-    }
-    thumbnailImageGenerationTask = Task { [weak self] in
-      self?.generateThumbnailImage()
-    }
-  }
-
-  @MainActor
-  func ensurePreviewImage() {
-    guard item.image != nil else {
-      return
-    }
-    guard previewImage == nil else {
-      return
-    }
-    guard previewImageGenerationTask == nil else {
-      return
-    }
-    previewImageGenerationTask = Task { [weak self] in
-      self?.generatePreviewImage()
+    guard !imageDecodingFailed, thumbnailImage == nil, thumbnailImageGenerationTask == nil,
+          let source = item.imageSource else { return }
+    let size = Self.thumbnailImageSize
+    thumbnailImageGenerationTask = Task(priority: .utility) { [weak self] in
+      let sample = await ClipboardImageDecoder.shared.decode(source, fitting: size)
+      guard !Task.isCancelled, let self else { return }
+      self.thumbnailImageGenerationTask = nil
+      self.thumbnailImage = self.makeImage(sample)
     }
   }
 
   @MainActor
   func asyncGetPreviewImage() async -> NSImage? {
-    if let image = previewImage {
-      return image
-    }
-    ensurePreviewImage()
-    _ = await previewImageGenerationTask?.result
-    return previewImage
+    // Only the visible AsyncView owns a full preview. Its task is cancelled
+    // when the selection changes or the preview closes.
+    guard !Task.isCancelled, let source = item.imageSource else { return nil }
+    let sample = await ClipboardImageDecoder.shared.decode(source, fitting: Self.previewImageSize)
+    guard !Task.isCancelled else { return nil }
+    return makeImage(sample)
   }
 
   @MainActor
   func cleanupImages() {
     thumbnailImageGenerationTask?.cancel()
-    previewImageGenerationTask?.cancel()
-    thumbnailImage?.recache()
-    previewImage?.recache()
+    thumbnailImageGenerationTask = nil
     thumbnailImage = nil
-    previewImage = nil
+    imageDecodingFailed = false
     item.clearDecodedImageCache()
   }
 
   @MainActor
-  private func generateThumbnailImage() {
-    guard let image = item.image else {
-      return
+  private func makeImage(_ sample: ClipboardImageDecoder.Sample?) -> NSImage? {
+    guard let sample else {
+      // A malformed image representation should not hide usable text or file URLs.
+      if imagePixelSize == nil && (hasPlainText || hasRichText || item.hasFileURLs) {
+        imageDecodingFailed = true
+      }
+      return nil
     }
-    thumbnailImage = image.resized(to: HistoryItemDecorator.thumbnailImageSize)
-  }
-
-  @MainActor
-  private func generatePreviewImage() {
-    guard let image = item.image else {
-      return
+    imageDecodingFailed = false
+    imagePixelSize = sample.pixelSize
+    imageSize = sample.byteCount.map {
+      ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file)
     }
-    previewImage = image.resized(to: HistoryItemDecorator.previewImageSize)
-  }
-
-  @MainActor
-  func sizeImages() {
-    generatePreviewImage()
-    generateThumbnailImage()
+    return NSImage(cgImage: sample.image, size: sample.displaySize)
   }
 
   func highlight(_ query: String, _ ranges: [Range<String.Index>]) {
@@ -256,7 +228,7 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
 
   private func synchronizeItemText() {
     previewText = withObservationTracking {
-      SizedString(item.previewableText, maxParagraphBytes: Self.previewMaxParagraphSize)
+      hasImage ? SizedString(item.title) : item.previewText
     } onChange: { [weak self] in
       DispatchQueue.main.async { [weak self] in
         self?.synchronizeItemText()

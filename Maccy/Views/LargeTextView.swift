@@ -59,7 +59,10 @@ struct LargeTextView: NSViewRepresentable {
     textView.isEditable = isEditable
     textView.isSelectable = isEditable
     textView.allowsUndo = isEditable
-    textView.textColor = isEnabled ? .labelColor : .disabledControlTextColor
+    let textColor: NSColor = isEnabled ? .labelColor : .disabledControlTextColor
+    if textView.textColor != textColor {
+      textView.textColor = textColor
+    }
     textView.setAccessibilityLabel(accessibilityLabel)
 
     if previousEditorState !== editorState {
@@ -70,7 +73,7 @@ struct LargeTextView: NSViewRepresentable {
 
     // The native text view owns editable content until it is saved. SwiftUI
     // updates must not copy the text or replace its storage after each edit.
-    guard !isEditable else { return }
+    guard editorState == nil else { return }
     guard context.coordinator.lastPreviewText != previewText else { return }
     context.coordinator.lastPreviewText = previewText
     textView.string = previewText ?? ""

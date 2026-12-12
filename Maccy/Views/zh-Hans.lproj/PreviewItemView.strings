@@ -11,3 +11,4 @@
 "Size" = "文件大小:";
 "CopyExtractedText" = "复制提取的文本。";
 "EditItem" = "编辑项目";
+"PreviewTruncated" = "仅显示部分内容，粘贴时会保留完整内容。";

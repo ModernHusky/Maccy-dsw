@@ -11,3 +11,4 @@
 "Size" = "檔案大小:";
 "CopyExtractedText" = "複製擷取的文字。";
 "EditItem" = "編輯項目";
+"PreviewTruncated" = "僅顯示部分內容，貼上時會保留完整內容。";

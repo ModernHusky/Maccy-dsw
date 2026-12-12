@@ -276,17 +276,21 @@ class Clipboard {
       return true
     }
 
-    return string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let whitespace = CharacterSet.whitespacesAndNewlines
+    return string.unicodeScalars.allSatisfy { whitespace.contains($0) }
   }
 
   private func richText(_ item: NSPasteboardItem) -> Bool {
     if let rtf = item.data(forType: .rtf) {
+      // Keep large rich-only copies without importing an entire document just to check for emptiness.
+      if rtf.count > HistoryItem.richTextPreviewMaxBytes { return true }
       if let attributedString = NSAttributedString(rtf: rtf, documentAttributes: nil) {
         return !attributedString.string.isEmpty
       }
     }
 
     if let html = item.data(forType: .html) {
+      if html.count > HistoryItem.richTextPreviewMaxBytes { return true }
       if let attributedString = NSAttributedString(html: html, documentAttributes: nil) {
         return !attributedString.string.isEmpty
       }

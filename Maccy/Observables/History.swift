@@ -566,7 +566,7 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
 
   @MainActor
   private func updateTitlesForSpecialSymbols() {
-    for item in items where item.item.imageData == nil {
+    for item in items where item.item.imageSource == nil {
       updateTitle(item: item, title: item.item.generateTitle())
     }
   }

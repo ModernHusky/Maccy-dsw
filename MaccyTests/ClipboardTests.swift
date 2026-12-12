@@ -199,6 +199,24 @@ extension SharedStateTests {
       #expect(pasteboard.string(forType: .source) == NSPasteboard.PasteboardType.fromMaccy.rawValue)
     }
 
+    @Test("A shortened preview still copies and edits the complete multiline text")
+    func copyLargeText() throws {
+      let text = String(repeating: "一条日志 📋\n", count: 10_000) + "end"
+      let item = HistoryItem()
+      Storage.shared.context.insert(item)
+      item.contents = [HistoryItemContent(type: stringType.rawValue, value: Data(text.utf8))]
+      item.title = item.generateTitle()
+      let decorator = HistoryItemDecorator(item)
+      #expect(decorator.previewText.isTruncated)
+      #expect(decorator.previewText.byteCount <= SizedString.previewMaxBytes)
+      let editorText = try #require(decorator.editorText)
+      #expect(!editorText.isTruncated)
+      #expect(editorText.string == text)
+
+      clipboard.copy(item)
+      #expect(pasteboard.string(forType: .string) == text)
+    }
+
     @Test("Copy without formatting")
     func copyWithoutFormatting() {
       let contents = [
