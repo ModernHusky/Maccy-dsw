@@ -9,7 +9,9 @@ permissions:
 jobs:
   macos-intel:
     runs-on: macos-26-intel
-    timeout-minutes: 35
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v5
         with:
@@ -20,12 +22,22 @@ jobs:
           set -euo pipefail
           xcodebuild -version
           xcrun swift --version
-          xcodebuild -quiet -project Maccy.xcodeproj -scheme Maccy -configuration Release \
-            -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            -onlyUsePackageVersionsFromResolvedFile \
-            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
-            PROVISIONING_PROFILE_SPECIFIER= build
+          build_release() {
+            xcodebuild -quiet -project Maccy.xcodeproj -scheme Maccy -configuration Release \
+              -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+              -onlyUsePackageVersionsFromResolvedFile \
+              ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+              CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+              PROVISIONING_PROFILE_SPECIFIER= "$@" build
+          }
+          if ! build_release 2>&1 | tee "$RUNNER_TEMP/compile.log"; then
+            if grep -q 'PerfInliner' "$RUNNER_TEMP/compile.log"; then
+              echo 'Swift inliner crashed. Retrying with that compiler pass disabled.'
+              build_release 'OTHER_SWIFT_FLAGS=$(inherited) -Xllvm -sil-disable-pass=PerfInliner'
+            else
+              exit 1
+            fi
+          fi
 
       - name: Verify app, launch and package
         run: |
