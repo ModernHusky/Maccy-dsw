@@ -7,8 +7,8 @@ permissions:
   contents: read
 
 jobs:
-  macos:
-    runs-on: macos-26
+  macos-intel:
+    runs-on: macos-26-intel
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
@@ -61,8 +61,21 @@ jobs:
 
       - uses: actions/upload-artifact@v6
         with:
-          name: Maccy-macOS-universal
+          name: Maccy-macOS-universal-intel-host
           path: dist/*
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+      - name: Run native preview regression tests
+        run: |
+          set -euo pipefail
+          xcodebuild -quiet -project Maccy.xcodeproj -scheme Maccy -configuration Debug \
+            -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            PROVISIONING_PROFILE_SPECIFIER= \
+            -only-testing:MaccyTests/ShortenedTests \
+            -only-testing:MaccyTests/SharedStateTests/HistoryItemDecoratorTests \
+            -only-testing:MaccyTests/SharedStateTests/HistoryItemTests \
+            -only-testing:MaccyTests/SharedStateTests/ClipboardTests/copyLargeText test
