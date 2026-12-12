@@ -22,50 +22,31 @@ jobs:
           set -euo pipefail
           xcodebuild -version
           xcrun swift --version
-          build_release() {
-            xcodebuild -quiet -project Maccy.xcodeproj -scheme Maccy -configuration Release \
-              -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-              -onlyUsePackageVersionsFromResolvedFile \
-              ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
-              CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
-              PROVISIONING_PROFILE_SPECIFIER= "$@" build
-          }
-          if ! build_release 2>&1 | tee "$RUNNER_TEMP/compile.log"; then
-            if grep -q 'PerfInliner' "$RUNNER_TEMP/compile.log"; then
-              echo 'Swift inliner crashed. Retrying with that compiler pass disabled.'
-              build_release 'OTHER_SWIFT_FLAGS=$(inherited) -Xllvm -sil-disable-pass=PerfInliner'
-            else
-              exit 1
-            fi
-          fi
+          # Apple Swift crashes in the SIL performance inliner for FloatingPanel.deinit.
+          # Keep the other Release optimizations enabled.
+          xcodebuild -quiet -project Maccy.xcodeproj -scheme Maccy -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            'OTHER_SWIFT_FLAGS=$(inherited) -Xllvm -sil-disable-pass=PerfInliner' \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            PROVISIONING_PROFILE_SPECIFIER= build
 
-      - name: Verify app, launch and package
+      - name: Package the universal app
         run: |
           set -euo pipefail
           app="$RUNNER_TEMP/DerivedData/Build/Products/Release/Maccy.app"
           bin="$app/Contents/MacOS/Maccy"
           test -x "$bin"
           lipo -archs "$bin"
-          lipo -verify_arch arm64 x86_64 "$bin"
-          codesign --verify --strict --deep --verbose=2 "$app"
-          codesign --display --entitlements - "$app"
-          plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist"
-          "$bin" > "$RUNNER_TEMP/launch.log" 2>&1 &
-          pid=$!
-          sleep 6
-          if ! kill -0 "$pid" 2>/dev/null; then
-            cat "$RUNNER_TEMP/launch.log"
-            exit 1
-          fi
-          kill "$pid"
-          wait "$pid" || true
+          lipo "$bin" -verify_arch arm64 x86_64
           mkdir -p "$RUNNER_TEMP/disk" dist
           ditto "$app" "$RUNNER_TEMP/disk/Maccy.app"
           cp LICENSE "$RUNNER_TEMP/disk/LICENSE.txt"
           ln -s /Applications "$RUNNER_TEMP/disk/Applications"
           name="dist/Maccy-2.8.0-preview-universal"
-          if hdiutil create -volname "Maccy" -srcfolder "$RUNNER_TEMP/disk" -format UDZO "$name.dmg"; then
-            hdiutil verify "$name.dmg"
+          if hdiutil create -volname "Maccy" -srcfolder "$RUNNER_TEMP/disk" -format UDZO "$RUNNER_TEMP/Maccy.dmg" && hdiutil verify "$RUNNER_TEMP/Maccy.dmg"; then
+            mv "$RUNNER_TEMP/Maccy.dmg" "$name.dmg"
           else
             ditto -c -k --keepParent --sequesterRsrc "$app" "$name.zip"
           fi
@@ -78,6 +59,24 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+      - name: Check code signature and launch the packaged application
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/disk/Maccy.app"
+          bin="$app/Contents/MacOS/Maccy"
+          codesign --verify --strict --deep --verbose=2 "$app"
+          codesign --display --entitlements - "$app"
+          plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist"
+          "$bin" > "$RUNNER_TEMP/launch.log" 2>&1 &
+          pid=$!
+          sleep 6
+          if ! kill -0 "$pid" 2>/dev/null; then
+            cat "$RUNNER_TEMP/launch.log"
+            exit 1
+          fi
+          kill "$pid"
+          wait "$pid" || true
 
       - name: Run native preview regression tests
         run: |
