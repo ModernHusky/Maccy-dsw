@@ -24,7 +24,7 @@ struct PasteStackItemView: View {
   @Default(.showHexColorSwatch) private var showHexColorSwatch
 
   private var colorSwatchImage: NSImage? {
-    guard showHexColorSwatch else { return nil }
+    guard showHexColorSwatch, !item.hasImage else { return nil }
     return ColorImage.from(item.title)
   }
 
@@ -33,16 +33,22 @@ struct PasteStackItemView: View {
       id: PasteStackId(pasteStackId: stack.id, itemId: item.id),
       selectionId: stack.id,
       appIcon: item.applicationImage,
-      image: index != nil ? item.thumbnailImage : nil,
+      image: item.thumbnailImage,
       accessoryImage: item.thumbnailImage != nil ? nil : colorSwatchImage,
-      attributedTitle: item.attributedTitle,
+      attributedTitle: item.hasImage ? nil : item.attributedTitle,
       shortcuts: [],
       isSelected: isSelected,
       selectionIndex: index,
       selectionAppearance: .none,
-      accessibilityLabel: item.title
+      accessibilityLabel: item.accessibilityLabel
     ) {
-      Text(verbatim: item.title)
+      if item.hasImage {
+        Image(systemName: item.imageDecodingFailed ? "photo.badge.exclamationmark" : "photo")
+          .frame(height: HistoryItemDecorator.thumbnailImageSize.height)
+      } else {
+        Text(verbatim: item.title)
+      }
     }
+    .onAppear { item.ensureThumbnailImage() }
   }
 }

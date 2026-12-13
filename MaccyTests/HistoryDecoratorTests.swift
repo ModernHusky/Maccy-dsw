@@ -37,6 +37,9 @@ extension SharedStateTests {
       let itemDecorator = historyItemDecorator(title)
       #expect(itemDecorator.title == title)
       #expect(!itemDecorator.hasImage)
+      itemDecorator.ensureThumbnailImage()
+      #expect(itemDecorator.thumbnailImageGenerationTask == nil)
+      #expect(itemDecorator.previewImage == nil)
       #expect(itemDecorator.thumbnailImage == nil)
     }
 
@@ -68,8 +71,7 @@ extension SharedStateTests {
       #expect(itemDecorator.title == "")
       itemDecorator.ensureThumbnailImage()
       await itemDecorator.thumbnailImageGenerationTask?.value
-      let preview = await itemDecorator.asyncGetPreviewImage()
-      #expect(try #require(preview).size == image.size)
+      #expect(try #require(itemDecorator.previewImage).size == image.size)
       #expect(try #require(itemDecorator.thumbnailImage).size == image.size)
     }
 
@@ -82,9 +84,12 @@ extension SharedStateTests {
       #expect(try #require(itemDecorator.thumbnailImage).size == NSSize(width: 40, height: 40))
     }
 
-    @Test("Wide images use bounded bitmaps and keep their original dimensions and data")
-    func wideImage() async throws {
-      let image = NSImage(size: NSSize(width: 4096, height: 256), flipped: false) { rect in
+    @Test(
+      "Large images reuse bounded previews and keep their original dimensions and data",
+      arguments: [NSSize(width: 4096, height: 256), NSSize(width: 256, height: 4096)]
+    )
+    func largeImage(size: NSSize) async throws {
+      let image = NSImage(size: size, flipped: false) { rect in
         NSColor.white.setFill()
         rect.fill()
         return true
@@ -98,14 +103,33 @@ extension SharedStateTests {
       item.cleanupImages()
       await pending?.value
       #expect(item.thumbnailImage == nil)
+      #expect(item.previewImage == nil)
       item.ensureThumbnailImage()
       await item.thumbnailImageGenerationTask?.value
 
       let thumbnail = try #require(item.thumbnailImage)
-      #expect(thumbnail.size.width == 340)
-      #expect(try #require(thumbnail.representations.first).pixelsWide <= 680)
-      let preview = await item.asyncGetPreviewImage()
-      #expect(try #require(preview?.representations.first).pixelsWide <= 2048)
+      if size.width > size.height {
+        #expect(thumbnail.size.width == 340)
+      } else {
+        #expect(thumbnail.size.height == 40)
+      }
+      let thumbnailBitmap = try #require(thumbnail.representations.first)
+      #expect(thumbnailBitmap.pixelsWide <= 680)
+      #expect(thumbnailBitmap.pixelsHigh <= 80)
+      let preview = try #require(item.previewImage)
+      let previewBitmap = try #require(preview.representations.first)
+      #expect(previewBitmap.pixelsWide <= 1024)
+      #expect(previewBitmap.pixelsHigh <= 1024)
+      #expect(
+        max(previewBitmap.pixelsWide, previewBitmap.pixelsHigh) >
+        max(thumbnailBitmap.pixelsWide, thumbnailBitmap.pixelsHigh)
+      )
+      for _ in 0..<3 {
+        item.ensureThumbnailImage()
+        #expect(item.previewImage === preview)
+        #expect(item.thumbnailImage === thumbnail)
+        #expect(item.thumbnailImageGenerationTask == nil)
+      }
       #expect(item.imagePixelSize == NSSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh))
       #expect(item.item.imageData == original)
     }
@@ -139,12 +163,17 @@ extension SharedStateTests {
 
     @Test("An invalid image representation falls back to the accompanying text")
     func invalidImageWithText() async {
-      let decorator = historyItemDecorator("fallback")
-      decorator.item.contents.append(
-        HistoryItemContent(type: NSPasteboard.PasteboardType.png.rawValue, value: Data([1, 2, 3]))
-      )
-      let preview = await decorator.asyncGetPreviewImage()
-      #expect(preview == nil)
+      let item = HistoryItem()
+      Storage.shared.context.insert(item)
+      item.contents = [
+        HistoryItemContent(type: NSPasteboard.PasteboardType.png.rawValue, value: Data([1, 2, 3])),
+        HistoryItemContent(type: NSPasteboard.PasteboardType.string.rawValue, value: Data("fallback".utf8))
+      ]
+      let decorator = HistoryItemDecorator(item)
+      #expect(decorator.hasImage)
+      decorator.ensureThumbnailImage()
+      await decorator.thumbnailImageGenerationTask?.value
+      #expect(decorator.previewImage == nil)
       #expect(!decorator.hasImage)
       #expect(decorator.editorText?.string == "fallback")
     }

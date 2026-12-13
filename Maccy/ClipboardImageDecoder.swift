@@ -7,8 +7,8 @@ nonisolated enum ClipboardImageSource: Sendable {
   case file(URL)
 }
 
-// Serialize decoding so scrolling through large screenshots cannot start an
-// unbounded number of simultaneous ImageIO operations.
+// Serialize list decodes. Generate both images from one ImageIO read so
+// changing the selection never needs to open the original a second time.
 actor ClipboardImageDecoder {
   static let shared = ClipboardImageDecoder()
 
@@ -19,9 +19,40 @@ actor ClipboardImageDecoder {
     let byteCount: Int?
   }
 
-  func decode(_ input: ClipboardImageSource, fitting bounds: CGSize) -> Sample? {
-    guard !Task.isCancelled, bounds.width > 0, bounds.height > 0 else { return nil }
+  nonisolated struct Images: Sendable {
+    let preview: Sample
+    let thumbnail: CGImage
+    let thumbnailSize: CGSize
+  }
 
+  func decode(_ input: ClipboardImageSource, fitting bounds: CGSize) -> Images? {
+    guard bounds.width > 0, bounds.height > 0,
+          let preview = Self.sample(input, maxDimension: 1_024), !Task.isCancelled else { return nil }
+
+    let size = preview.displaySize
+    let ratio = min(1, bounds.width / size.width, bounds.height / size.height)
+    let points = CGSize(width: size.width * ratio, height: size.height * ratio)
+    let image = preview.image
+    let width = max(1, Int((points.width * 2).rounded(.up)))
+    let height = max(1, Int((points.height * 2).rounded(.up)))
+    if width >= image.width && height >= image.height {
+      return Images(preview: preview, thumbnail: image, thumbnailSize: points)
+    }
+
+    // Keep the row's bitmap independent of the larger, evictable preview.
+    guard let context = CGContext(
+      data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else { return nil }
+    context.interpolationQuality = .medium
+    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    guard let thumbnail = context.makeImage() else { return nil }
+    return Images(preview: preview, thumbnail: thumbnail, thumbnailSize: points)
+  }
+
+  // Also used by Vision on its dedicated serial queue. Never call on the main actor.
+  nonisolated static func sample(_ input: ClipboardImageSource, maxDimension: Int) -> Sample? {
+    guard !Task.isCancelled else { return nil }
     let options = [kCGImageSourceShouldCache: false] as CFDictionary
     let source: CGImageSource?
     let byteCount: Int?
@@ -41,17 +72,14 @@ actor ClipboardImageDecoder {
 
     let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
     let pixels = orientation >= 5 ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
-    // Preserve small Retina images' point size. ImageIO dimensions are in pixels.
     let dpi = properties[kCGImagePropertyDPIWidth] as? Double ?? 72
     let pointsPerPixel = dpi.isFinite && dpi > 0 ? 72 / CGFloat(dpi) : 1
-    let ratio = min(pointsPerPixel, bounds.width / pixels.width, bounds.height / pixels.height)
+    let ratio = min(pointsPerPixel, CGFloat(maxDimension) / 2 / max(pixels.width, pixels.height))
     let size = CGSize(width: pixels.width * ratio, height: pixels.height * ratio)
-    // Allow 2x rendering while bounding memory even on very large displays.
-    let maxPixels = min(2_048, max(pixels.width, pixels.height), max(size.width, size.height) * 2)
     let thumbnailOptions: [CFString: Any] = [
       kCGImageSourceCreateThumbnailFromImageAlways: true,
       kCGImageSourceCreateThumbnailWithTransform: true,
-      kCGImageSourceThumbnailMaxPixelSize: Int(maxPixels.rounded(.up)),
+      kCGImageSourceThumbnailMaxPixelSize: min(maxDimension, max(width, height)),
       kCGImageSourceShouldCacheImmediately: true
     ]
     guard !Task.isCancelled,

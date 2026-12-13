@@ -83,7 +83,7 @@ class NavigationManager { // swiftlint:disable:this type_body_length
     if !isKeyboardNavigating && !isMultiSelectInProgress && !isDragAndDropInProgress,
        let hoverSelection = hoverSelectionWhileKeyboardNavigating {
       hoverSelectionWhileKeyboardNavigating = nil
-      select(id: hoverSelection)
+      selectWithoutScrolling(id: hoverSelection)
     }
   }
 
@@ -166,6 +166,7 @@ class NavigationManager { // swiftlint:disable:this type_body_length
   }
 
   func selectWithoutScrolling(id: UUID) {
+    guard id != leadSelection else { return }
     if let stack = history.pasteStack,
        stack.id == id {
       selectWithoutScrolling(item: nil, footerItem: nil)

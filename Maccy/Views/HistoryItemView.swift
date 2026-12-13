@@ -26,7 +26,7 @@ struct HistoryItemView: View {
   @Environment(AppState.self) private var appState
 
   private var colorSwatchImage: NSImage? {
-    guard showHexColorSwatch else { return nil }
+    guard showHexColorSwatch, !item.hasImage else { return nil }
     return ColorImage.from(item.title)
   }
 
@@ -48,14 +48,19 @@ struct HistoryItemView: View {
       appIcon: item.applicationImage,
       image: item.thumbnailImage,
       accessoryImage: item.thumbnailImage != nil ? nil : colorSwatchImage,
-      attributedTitle: item.attributedTitle,
+      attributedTitle: item.hasImage ? nil : item.attributedTitle,
       shortcuts: item.shortcuts,
       isSelected: item.isSelected,
       selectionIndex: item.multiSelectionIndex,
       selectionAppearance: selectionAppearance,
       accessibilityLabel: item.accessibilityLabel
     ) {
-      Text(verbatim: item.title)
+      if item.hasImage {
+        Image(systemName: item.imageDecodingFailed ? "photo.badge.exclamationmark" : "photo")
+          .frame(height: HistoryItemDecorator.thumbnailImageSize.height)
+      } else {
+        Text(verbatim: item.title)
+      }
     }
     .accessibilityIdentifier("copy-history-item")
     .buttonAction(performSelect)

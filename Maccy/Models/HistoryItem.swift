@@ -194,9 +194,23 @@ class HistoryItem {
   var rtfData: Data? { contentData([.rtf]) }
   var textData: Data? { contentData([.string]) }
 
+  private var universalImageURL: URL? {
+    guard universalClipboard, let url = fileURLValues.first, url.pathExtension == "jpeg" else { return nil }
+    return url
+  }
+
+  // Inspect the format without faulting in large SwiftData blobs for every history item.
+  var hasImageRepresentation: Bool {
+    contents.contains { Self.imageTypes.contains(NSPasteboard.PasteboardType($0.type)) }
+      || universalImageURL != nil
+  }
+
   var imageSource: ClipboardImageSource? {
-    if let data = contentData(Self.imageTypes), !data.isEmpty { return .data(data) }
-    if universalClipboard, let url = fileURLValues.first, url.pathExtension == "jpeg" { return .file(url) }
+    // Multiple pasteboard representations have no stable order. Prefer PNG to TIFF.
+    for type in Self.imageTypes {
+      if let data = contentData([type]), !data.isEmpty { return .data(data) }
+    }
+    if let url = universalImageURL { return .file(url) }
     return nil
   }
 
@@ -273,11 +287,8 @@ class HistoryItem {
   }
 
   nonisolated private static func performTextRecognition(_ source: ClipboardImageSource) -> String? {
-    let requestHandler: VNImageRequestHandler
-    switch source {
-    case .data(let data): requestHandler = VNImageRequestHandler(data: data)
-    case .file(let url): requestHandler = VNImageRequestHandler(url: url)
-    }
+    guard let sample = ClipboardImageDecoder.sample(source, maxDimension: 2_048) else { return nil }
+    let requestHandler = VNImageRequestHandler(cgImage: sample.image)
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.automaticallyDetectsLanguage = true

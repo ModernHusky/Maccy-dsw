@@ -9,6 +9,11 @@ class ApplicationImage {
   private static let retryInterval: TimeInterval = 60 * 60
 
   let bundleIdentifier: String?
+  private(set) lazy var applicationName: String? = {
+    guard let bundleIdentifier,
+          let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else { return nil }
+    return url.deletingPathExtension().lastPathComponent
+  }()
   private var image: NSImage?
   private var lastChecked: Date?
   private var eventSource: (any DispatchSourceFileSystemObject)?

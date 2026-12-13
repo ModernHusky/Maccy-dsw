@@ -10,7 +10,13 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
     return lhs.id == rhs.id
   }
 
-  static var previewImageSize: NSSize { NSScreen.forPopup?.visibleFrame.size ?? NSSize(width: 2048, height: 1536) }
+  private static let previewCache: NSCache<NSUUID, NSImage> = {
+    let cache = NSCache<NSUUID, NSImage>()
+    cache.totalCostLimit = 32 * 1_024 * 1_024
+    cache.countLimit = 32
+    return cache
+  }()
+
   static var thumbnailImageSize: NSSize { NSSize(width: 340, height: Defaults[.imageMaxHeight]) }
 
   let id = UUID()
@@ -25,24 +31,20 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
   }
   var shortcuts: [KeyShortcut] = []
 
-  var application: String? {
-    if item.universalClipboard {
-      return "iCloud"
-    }
+  private let isUniversalClipboard: Bool
+  var application: String? { isUniversalClipboard ? "iCloud" : applicationImage.applicationName }
 
-    guard let bundle = item.application,
-      let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle)
-    else {
-      return nil
-    }
+  private(set) var imageDecodingFailed = false
+  private(set) var hasImage: Bool
+  private(set) var hasPlainText = false
+  private(set) var hasRichText = false
 
-    return url.deletingPathExtension().lastPathComponent
+  // Reading a preview must never fault in the original payload or launch work.
+  // Eviction trades detail for memory without restarting a decode on hover.
+  var previewImage: NSImage? {
+    guard let thumbnailImage else { return nil }
+    return Self.previewCache.object(forKey: id as NSUUID) ?? thumbnailImage
   }
-
-  private var imageDecodingFailed = false
-  var hasImage: Bool { !imageDecodingFailed && item.imageSource != nil }
-  var hasPlainText: Bool { item.textData != nil }
-  var hasRichText: Bool { item.rtfData != nil || item.htmlData != nil }
 
   @ObservationIgnored private(set) var thumbnailImageGenerationTask: Task<Void, Never>?
   private(set) var imagePixelSize: NSSize?
@@ -62,10 +64,7 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
   var isUnpinned: Bool { item.pin == nil }
 
   func hash(into hasher: inout Hasher) {
-    // We need to hash title and attributedTitle, so SwiftUI knows it needs to update the view if they chage
     hasher.combine(id)
-    hasher.combine(title)
-    hasher.combine(attributedTitle)
   }
 
   private(set) var item: HistoryItem
@@ -115,6 +114,8 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
     self.item = item
     self.shortcuts = shortcuts
     self.title = item.title
+    self.hasImage = item.hasImageRepresentation
+    self.isUniversalClipboard = item.universalClipboard
     self.applicationImage = ApplicationImageCache.shared.getImage(item: item)
 
     synchronizeItemPin()
@@ -124,55 +125,55 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
 
   @MainActor
   func ensureThumbnailImage() {
-    guard !imageDecodingFailed, thumbnailImage == nil, thumbnailImageGenerationTask == nil,
-          let source = item.imageSource else { return }
+    guard hasImage, !imageDecodingFailed, thumbnailImage == nil, thumbnailImageGenerationTask == nil else { return }
     let size = Self.thumbnailImageSize
     thumbnailImageGenerationTask = Task(priority: .utility) { [weak self] in
-      let sample = await ClipboardImageDecoder.shared.decode(source, fitting: size)
+      guard !Task.isCancelled else { return }
+      let images: ClipboardImageDecoder.Images?
+      if let source = self?.item.imageSource {
+        images = await ClipboardImageDecoder.shared.decode(source, fitting: size)
+      } else {
+        images = nil
+      }
       guard !Task.isCancelled, let self else { return }
       self.thumbnailImageGenerationTask = nil
-      self.thumbnailImage = self.makeImage(sample)
+      self.installImages(images)
     }
-  }
-
-  @MainActor
-  func asyncGetPreviewImage() async -> NSImage? {
-    // Only the visible AsyncView owns a full preview. Its task is cancelled
-    // when the selection changes or the preview closes.
-    guard !Task.isCancelled, let source = item.imageSource else { return nil }
-    let sample = await ClipboardImageDecoder.shared.decode(source, fitting: Self.previewImageSize)
-    guard !Task.isCancelled else { return nil }
-    return makeImage(sample)
   }
 
   @MainActor
   func cleanupImages() {
     thumbnailImageGenerationTask?.cancel()
     thumbnailImageGenerationTask = nil
+    Self.previewCache.removeObject(forKey: id as NSUUID)
     thumbnailImage = nil
     imageDecodingFailed = false
     item.clearDecodedImageCache()
   }
 
-  @MainActor
-  private func makeImage(_ sample: ClipboardImageDecoder.Sample?) -> NSImage? {
-    guard let sample else {
-      // A malformed image representation should not hide usable text or file URLs.
-      if imagePixelSize == nil && (hasPlainText || hasRichText || item.hasFileURLs) {
-        imageDecodingFailed = true
+  private func installImages(_ images: ClipboardImageDecoder.Images?) {
+    guard let images else {
+      imageDecodingFailed = true
+      if hasPlainText || hasRichText || item.hasFileURLs {
+        hasImage = false
       }
-      return nil
+      return
     }
-    imageDecodingFailed = false
-    imagePixelSize = sample.pixelSize
-    imageSize = sample.byteCount.map {
+    let preview = images.preview
+    imagePixelSize = preview.pixelSize
+    imageSize = preview.byteCount.map {
       ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file)
     }
-    return NSImage(cgImage: sample.image, size: sample.displaySize)
+    Self.previewCache.setObject(
+      NSImage(cgImage: preview.image, size: preview.displaySize),
+      forKey: id as NSUUID,
+      cost: preview.image.bytesPerRow * preview.image.height
+    )
+    thumbnailImage = NSImage(cgImage: images.thumbnail, size: images.thumbnailSize)
   }
 
   func highlight(_ query: String, _ ranges: [Range<String.Index>]) {
-    guard !query.isEmpty, !title.isEmpty else {
+    guard !hasImage, !query.isEmpty, !title.isEmpty else {
       attributedTitle = nil
       return
     }
@@ -228,7 +229,10 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
 
   private func synchronizeItemText() {
     previewText = withObservationTracking {
-      hasImage ? SizedString(item.title) : item.previewText
+      let types = Set(item.contents.map { NSPasteboard.PasteboardType($0.type) })
+      hasPlainText = types.contains(.string)
+      hasRichText = types.contains(.rtf) || types.contains(.html)
+      return hasImage ? SizedString(item.title) : item.previewText
     } onChange: { [weak self] in
       DispatchQueue.main.async { [weak self] in
         self?.synchronizeItemText()

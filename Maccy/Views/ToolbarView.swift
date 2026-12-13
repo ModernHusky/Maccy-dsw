@@ -98,14 +98,14 @@ struct ToolbarView: View {
       return nil
     }
 
-    let text = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
-    return text.isEmpty ? nil : item.title
+    return item.title.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+      ? item.title : nil
   }
 
   private var editItemEnabled: Bool {
     guard appState.navigator.selection.count == 1 else { return false }
     guard let item = appState.navigator.selection.first else { return false }
-    return item.hasPlainText || item.hasRichText || item.hasImage
+    return item.hasImage || item.hasPlainText || item.hasRichText
   }
 
   private var editableItem: HistoryItemDecorator? {
