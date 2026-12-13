@@ -10,8 +10,8 @@ dd = Path(sys.argv[1]).resolve()
 app = Path(os.environ.get('MACCY_SMOKE_APP', dd / 'Build/Products/Release/Maccy.app'))
 sources = ['Maccy/AppDelegate.swift', 'Maccy/Storage.swift', 'Maccy/Views/PreviewItemView.swift']
 delegate, storage, preview = map(Path, sources)
-decorator = Path('Maccy/Observables/HistoryItemDecorator.swift')
-saved = {p: p.read_text() for p in (delegate, storage, preview, decorator)}
+model = Path('Maccy/Models/HistoryItem.swift')
+saved = {p: p.read_text() for p in (delegate, storage, preview, model)}
 def replace(path, old, new):
     text = path.read_text()
     assert text.count(old) == 1, f'Unexpected smoke test insertion point in {path}'
@@ -27,8 +27,17 @@ enum PreviewSmoke {
   static var events = 0
   static var maxGap = 0.0
   static var ticks = 0
-  static var attempts = 0
-  static var completed = 0
+  nonisolated(unsafe) static var reads = 0
+  static var phase = "initial"
+  static var samples = [Int]()
+  static func report(_ next: String) {
+    let sorted = samples.sorted()
+    let p95 = sorted.isEmpty ? 0 : sorted[sorted.count * 95 / 100]
+    log("phase=\(phase) imageSourceReads=\(reads) samples=\(sorted.count) p95ms=\(p95) maxMs=\(sorted.last ?? 0)")
+    reads = 0
+    samples.removeAll(keepingCapacity: true)
+    phase = next
+  }
 
   static func saw(_ id: UUID) { rendered.insert(id); events += 1 }
   static func log(_ message: String) {
@@ -54,6 +63,7 @@ enum PreviewSmoke {
     let db = Storage.shared.context
     s.popup.open(height: 600, at: .center)
     try? await Task.sleep(for: .seconds(1))
+    s.preview.disableAutoOpen()
     let inputs: [(NSPasteboard.PasteboardType, Data)] = [
       (.png, diagram(8192, 1024, .png)), (.tiff, diagram(1024, 8192, .tiff)),
       (.string, Data(String(repeating: "log entry 你好\n", count: 12000).utf8))
@@ -79,14 +89,15 @@ enum PreviewSmoke {
       precondition(size == (i == 0 ? CGSize(width: 8192, height: 1024) : CGSize(width: 1024, height: 8192)))
     }
 
-    attempts = 0
-    completed = 0
+    reads = 0
+    phase = "first-hover"
     let heartbeat = Task { @MainActor in
       var last = ProcessInfo.processInfo.systemUptime
       while !Task.isCancelled {
-        try? await Task.sleep(for: .milliseconds(50))
+        try? await Task.sleep(for: .milliseconds(25))
         let now = ProcessInfo.processInfo.systemUptime
         maxGap = max(maxGap, now - last)
+        samples.append(Int((now - last) * 1000))
         ticks += 1
         last = now
       }
@@ -107,16 +118,25 @@ enum PreviewSmoke {
         s.preview.resetAutoOpenSuppression()
         s.preview.startAutoOpen()
         try? await Task.sleep(for: .seconds(2))
-        log("after hover: preview open=\(s.preview.state.isOpen) requests=\(attempts) completions=\(completed)")
+        report("first-text-and-portrait")
         precondition(s.preview.state.isOpen)
       } else if !s.preview.state.isOpen { s.preview.togglePreview() }
       if n < 3 || n >= 33 { log("selection \(n)") }
       try? await Task.sleep(for: .milliseconds(n < 3 || n >= 33 ? 650 : 55))
+      if n == 2 { report("mixed-switches") }
     }
+    report("image-only")
+    for n in 0..<48 {
+      let row = images[n % 2]
+      s.navigator.selectWithoutScrolling(id: row.id)
+      precondition(s.navigator.leadHistoryItem?.id == row.id)
+      try? await Task.sleep(for: .milliseconds(90))
+    }
+    try? await Task.sleep(for: .milliseconds(500))
+    report("finished")
     heartbeat.cancel()
     log("rendered=\(rendered.count) bodyEvaluations=\(events) heartbeat=\(ticks) maxGapMs=\(Int(maxGap * 1000))")
     precondition(rows.allSatisfy { rendered.contains($0.id) })
-    log("preview requests=\(attempts) completions=\(completed)")
     precondition(ticks > 10 && maxGap < 3)
     log("PASS")
     exit(0)
@@ -125,8 +145,7 @@ enum PreviewSmoke {
 """
 try:
     # No system clipboard, synthetic history only. Leave production packaging untouched.
-    replace(decorator, '  func asyncGetPreviewImage() async -> NSImage? {', '  func asyncGetPreviewImage() async -> NSImage? {\n    PreviewSmoke.attempts += 1')
-    replace(decorator, '    return makeImage(sample)', '    PreviewSmoke.completed += 1\n    return makeImage(sample)')
+    replace(model, '  var imageSource: ClipboardImageSource? {', '  var imageSource: ClipboardImageSource? {\n    PreviewSmoke.reads += 1')
     replace(storage, 'ModelConfiguration(url: url)', 'ModelConfiguration(isStoredInMemoryOnly: true)')
     replace(delegate, '    Clipboard.shared.start()', '    // No clipboard polling in the smoke build.')
     replace(delegate, '      ContentView()\n    }', '      ContentView()\n    }\n    Task { @MainActor in await PreviewSmoke.run() }')

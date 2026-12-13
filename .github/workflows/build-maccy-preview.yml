@@ -1,4 +1,4 @@
-name: Measure previous image preview behavior
+name: Compare hover phases on a single Mac
 on:
   push:
     branches: ['build/compare-image-hover-e294c28']
@@ -17,16 +17,29 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Exercise large image hover and preview switching with synthetic data
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: 72a5e00dd88bfbbe235ad7c3d99911a0c9459d55
+          path: app
+          fetch-depth: 2
+
+      - name: Compare selection on the same host with the same fixtures
         run: |
           set -euo pipefail
-          bash .github/scripts/maccy-smoke.sh "$RUNNER_TEMP/DerivedData" -quiet -project Maccy.xcodeproj -scheme Maccy -configuration Release \
+          script="$PWD/.github/scripts/maccy-smoke.sh"
+          cd app
+          for revision in e294c28243abcf2e287945965f082e158039aa49 72a5e00dd88bfbbe235ad7c3d99911a0c9459d55; do
+            git switch --detach "$revision"
+            echo "Comparing $revision"
+            bash "$script" "$RUNNER_TEMP/DerivedData" -quiet -project Maccy.xcodeproj -scheme Maccy -configuration Release \
             -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -onlyUsePackageVersionsFromResolvedFile \
             ARCHS="x86_64" ONLY_ACTIVE_ARCH=YES \
             'OTHER_SWIFT_FLAGS=$(inherited) -Xllvm -sil-disable-pass=PerfInliner' \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
             CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO PROVISIONING_PROFILE_SPECIFIER= build
+          done
 
       - name: Collect synthetic hang sample if the watchdog fired
         if: failure()
