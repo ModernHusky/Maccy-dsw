@@ -1,0 +1,101 @@
+name: Package Maccy for macOS
+on:
+  push:
+    branches: ['build/macos-image-preview-v2']
+
+permissions:
+  contents: read
+
+jobs:
+  macos-intel:
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Build a universal Release app with local signing
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun swift --version
+          # Apple Swift crashes in the SIL performance inliner for FloatingPanel.deinit.
+          # Keep the other Release optimizations enabled.
+          xcodebuild -quiet -project Maccy.xcodeproj -scheme Maccy -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO CURRENT_PROJECT_VERSION=64 \
+            'OTHER_SWIFT_FLAGS=$(inherited) -Xllvm -sil-disable-pass=PerfInliner' \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO PROVISIONING_PROFILE_SPECIFIER= build
+
+      - name: Package the universal app
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Release/Maccy.app"
+          bin="$app/Contents/MacOS/Maccy"
+          test -x "$bin"
+          lipo -archs "$bin"
+          lipo "$bin" -verify_arch arm64 x86_64
+          mkdir -p "$RUNNER_TEMP/disk" dist
+          ditto "$app" "$RUNNER_TEMP/disk/Maccy.app"
+          cp LICENSE "$RUNNER_TEMP/disk/LICENSE.txt"
+          ln -s /Applications "$RUNNER_TEMP/disk/Applications"
+          name="dist/Maccy-2.8.0-preview2-universal"
+          if hdiutil create -volname "Maccy" -srcfolder "$RUNNER_TEMP/disk" -format UDZO "$RUNNER_TEMP/Maccy.dmg" && hdiutil verify "$RUNNER_TEMP/Maccy.dmg"; then
+            mv "$RUNNER_TEMP/Maccy.dmg" "$name.dmg"
+          else
+            ditto -c -k --keepParent --sequesterRsrc "$app" "$name.zip"
+          fi
+          shasum -a 256 dist/*
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Maccy-macOS-universal-intel-host
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Check code signature and launch the packaged application
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/disk/Maccy.app"
+          bin="$app/Contents/MacOS/Maccy"
+          codesign --verify --strict --deep --verbose=2 "$app"
+          codesign --display --entitlements - "$app"
+          plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist"
+          plutil -extract CFBundleVersion raw "$app/Contents/Info.plist" | grep -x 64
+          plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist"
+          "$bin" > "$RUNNER_TEMP/launch.log" 2>&1 &
+          pid=$!
+          sleep 6
+          if ! kill -0 "$pid" 2>/dev/null; then
+            cat "$RUNNER_TEMP/launch.log"
+            exit 1
+          fi
+          kill "$pid"
+          wait "$pid" || true
+
+      - name: Exercise large image hover and preview switching with synthetic data
+        run: |
+          set -euo pipefail
+          bash .github/scripts/maccy-smoke.sh "$RUNNER_TEMP/DerivedData" -quiet -project Maccy.xcodeproj -scheme Maccy -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            ARCHS="x86_64" ONLY_ACTIVE_ARCH=YES CURRENT_PROJECT_VERSION=64 \
+            'OTHER_SWIFT_FLAGS=$(inherited) -Xllvm -sil-disable-pass=PerfInliner' \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO PROVISIONING_PROFILE_SPECIFIER= build
+
+      - name: Collect synthetic hang sample if the watchdog fired
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: synthetic-sample
+          path: /tmp/maccy-smoke-sample.txt
+          if-no-files-found: ignore
+          retention-days: 3
